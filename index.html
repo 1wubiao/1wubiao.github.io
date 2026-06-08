@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HotpotQA 多跳问答全功能系统</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body { background: #f5f7fa; font-size: 15px; }
+        .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+        .card { border-radius: 10px; box-shadow: 0 3px 15px rgba(0,0,0,0.1); margin: 20px 0; padding: 20px; }
+        .func-title { color: #2c3e50; border-left: 4px solid #2980b9; padding-left: 10px; margin-bottom: 15px; }
+        .result-item { background: #fff; border-radius: 6px; padding: 12px; margin: 10px 0; border-left: 3px solid #3498db; }
+        .cluster-item { background: #fff; border-radius: 6px; padding: 12px; margin: 8px 0; }
+        #graph-container { width: 100%; height: 500px; background: #fff; border-radius: 8px; }
+        .node { stroke: #fff; stroke-width: 2px; }
+        .link { stroke: #999; stroke-opacity: 0.6; }
+        .node-label { font-size: 12px; pointer-events: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2 class="text-center mb-5 text-primary">HotpotQA 多跳问答 · 检索 · 聚类 · 可视化系统</h2>
+
+        <div class="card">
+            <h4 class="func-title">多跳过程查询（展示推理路径）</h4>
+            <div class="input-group mb-3">
+                <input type="text" id="multiHopInput" class="form-control" placeholder="输入问题关键词，执行多跳推理查询">
+                <button class="btn btn-primary" onclick="runMultiHop()">查询</button>
+            </div>
+            <div id="multiHopRes"></div>
+        </div>
+
+        <div class="card">
+            <h4 class="func-title">全文检索</h4>
+            <div class="input-group mb-3">
+                <input type="text" id="searchInput" class="form-control" placeholder="输入关键词检索">
+                <button class="btn btn-success" onclick="runSearch()">检索</button>
+            </div>
+            <div id="searchRes"></div>
+        </div>
+
+        <div class="card">
+            <h4 class="func-title">数据聚类分析</h4>
+            <button class="btn btn-warning" onclick="loadAnswerCluster()">答案聚类（按对应问题数）</button>
+            <div id="clusterRes"></div>
+        </div>
+
+        <div class="card">
+            <h4 class="func-title">知识图谱可视化（节点+关系）</h4>
+            <button class="btn btn-dark mb-3" onclick="renderGraph()">加载图谱</button>
+            <div id="graph-container"></div>
+        </div>
+    </div>
+
+    <script>
+        async function runMultiHop() {
+            const kw = document.getElementById("multiHopInput").value.trim();
+            const box = document.getElementById("multiHopRes");
+            box.innerHTML = "<div class='text-info'>查询中...</div>";
+
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 100000);
+
+            try {
+                const res = await fetch("/api/multihop", {
+                    method: "POST",
+                    headers: {"Content-Type":"application/json"},
+                    body: JSON.stringify({keyword: kw}),
+                    signal: controller.signal
+                });
+                clearTimeout(timeoutId);
+                const data = await res.json();
+
+                if(data.error){
+                    box.innerHTML = `<div class="alert alert-danger">错误：${data.error}</div>`;
+                    return;
+                }
+                if(data.length === 0){
+                    box.innerHTML = "<div class='alert alert-warning'>无匹配多跳结果</div>";
+                    return;
+                }
+                let html = "";
+                data.forEach(item=>{
+                    html += `
+                    <div class="result-item">
+                        <p><strong>问题：</strong>${item.question}</p>
+                        <p><strong>答案：</strong>${item.answer}</p>
+                        <p class="text-muted"><strong>支撑语句：</strong>${item.support_sentence}</p>
+                        <p class="text-success"><strong>多跳路径：</strong>节点[${item.node_labels}] | 关系[${item.rel_types}]</p>
+                    </div>
+                    `;
+                });
+                box.innerHTML = html;
+            } catch (err) {
+                box.innerHTML = `<div class="alert alert-danger">请求超时或出错：${err.message}</div>`;
+            }
+        }
+        async function runSearch() {
+            const kw = document.getElementById("searchInput").value.trim();
+            const box = document.getElementById("searchRes");
+            box.innerHTML = "<div class='text-info'>检索中...</div>";
+            const res = await fetch("/api/search", {
+                method: "POST",
+                headers: {"Content-Type":"application/json"},
+                body: JSON.stringify({keyword: kw})
+            });
+            const data = await res.json();
+            if(data.error){
+                box.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+                return;
+            }
+            if(data.length === 0){
+                box.innerHTML = "<div class='alert alert-warning'>未检索到内容</div>";
+                return;
+            }
+            let html = "";
+            data.forEach(item=>{
+                html += `<div class="result-item"><strong>${item.node_type}</strong>：${item.content}</div>`;
+            });
+            box.innerHTML = html;
+        }
+
+        async function loadAnswerCluster() {
+            const box = document.getElementById("clusterRes");
+            box.innerHTML = "<div class='text-info'>加载答案聚类...</div>";
+            const res = await fetch("/api/cluster/answer");
+            const data = await res.json();
+            if(data.error){
+                box.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+                return;
+            }
+            let html = "<h5>✅ 答案聚类（对应问题数量排序）</h5>";
+            data.forEach(item=>{
+                html += `
+                <div class="cluster-item">
+                    <strong>答案：</strong>${item.answer} <br>
+                    <strong>对应问题数：</strong>${item.q_count}
+                </div>
+                `;
+            });
+            box.innerHTML = html;
+        }
+
+        async function renderGraph() {
+            const container = d3.select("#graph-container");
+            container.selectAll("*").remove();
+            const res = await fetch("/api/graph");
+            const data = await res.json();
+            if(data.error || data.nodes.length === 0){
+                container.html("<div class='text-danger p-4'>暂无图谱数据</div>");
+                return;
+            }
+            const width = document.getElementById("graph-container").clientWidth;
+            const height = 500;
+            const svg = container.append("svg").attr("width", width).attr("height", height);
+
+            const simulation = d3.forceSimulation(data.nodes)
+                .force("link", d3.forceLink(data.links).id(d=>d.id).distance(120))
+                .force("charge", d3.forceManyBody().strength(-300))
+                .force("center", d3.forceCenter(width/2, height/2));
+
+            const link = svg.append("g")
+                .selectAll("line")
+                .data(data.links)
+                .enter().append("line")
+                .attr("class", "link")
+                .attr("stroke-width", 2);
+
+            const node = svg.append("g")
+                .selectAll("circle")
+                .data(data.nodes)
+                .enter().append("circle")
+                .attr("class", "node")
+                .attr("r", 18)
+                .attr("fill", d=>{
+                    switch(d.category){
+                        case "Question": return "#3498db";
+                        case "Sentence": return "#f39c12";
+                        case "Answer": return "#e74c3c";
+                        default: return "#95a5a6";
+                    }
+                })
+                .call(d3.drag()
+                    .on("start", dragstarted)
+                    .on("drag", dragged)
+                    .on("end", dragended));
+
+            const label = svg.append("g")
+                .selectAll("text")
+                .data(data.nodes)
+                .enter().append("text")
+                .attr("class", "node-label")
+                .attr("dy", 30)
+                .text(d=>d.name.length>12 ? d.name.slice(0,12)+"..." : d.name);
+
+            simulation.on("tick", ()=>{
+                link
+                    .attr("x1", d=>d.source.x)
+                    .attr("y1", d=>d.source.y)
+                    .attr("x2", d=>d.target.x)
+                    .attr("y2", d=>d.target.y);
+                node
+                    .attr("cx", d=>d.x = Math.max(20, Math.min(width-20, d.x)))
+                    .attr("cy", d=>d.y = Math.max(20, Math.min(height-20, d.y)));
+                label
+                    .attr("x", d=>d.x)
+                    .attr("y", d=>d.y);
+            });
+
+            function dragstarted(event, d) {
+                if (!event.active) simulation.alphaTarget(0.3).restart();
+                d.fx = d.x;
+                d.fy = d.y;
+            }
+            function dragged(event, d) {
+                d.fx = event.x;
+                d.fy = event.y;
+            }
+            function dragended(event, d) {
+                if (!event.active) simulation.alphaTarget(0);
+                d.fx = null;
+                d.fy = null;
+            }
+        }
+    </script>
+</body>
+</html>
